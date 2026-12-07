@@ -28,13 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          - arm64
-          - x64
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.arch == 'all' ||
-      inputs.arch == matrix.arch
+        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.arch == 'arm64' && '["arm64"]') || (github.event_name == 'workflow_dispatch' && inputs.arch == 'x64' && '["x64"]') || '["arm64", "x64"]') }}
 
     steps:
       - name: Checkout repository
@@ -61,12 +55,13 @@ jobs:
 
       - name: Package macOS DMG & ZIP (${{ matrix.arch }})
         env:
-          # 若仓库配置了 Apple 开发者证书 Secrets（CSC_LINK / CSC_KEY_PASSWORD），自动启用正式签名；
-          # 未配置时跳过证书检索，执行免证书构建（首次打开执行 xattr -cr 即可）
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.CSC_LINK != '' && 'true' || 'false' }}
-        run: npm run dist:mac:${{ matrix.arch }}
+        run: |
+          if [ -z "${CSC_LINK:-}" ]; then
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          npm run dist:mac:${{ matrix.arch }}
 
       - name: Generate SHA-256 checksums
         working-directory: release
