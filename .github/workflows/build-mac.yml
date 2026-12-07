@@ -55,7 +55,15 @@ jobs:
 
       - name: Run macOS real dual-core integration tests (arm64 native)
         if: matrix.arch == 'arm64'
-        run: npm run test:mac-e2e
+        run: |
+          set +e
+          npm run test:mac-e2e 2>&1 | tee mac-e2e.log
+          CODE=${PIPESTATUS[0]}
+          if [ "$CODE" -ne 0 ]; then
+            SUMMARY=$(grep -E "not ok|error:|AssertionError|ERR_TEST_FAILURE" mac-e2e.log | head -n 6 | tr '\n' ' ')
+            echo "::error::macOS e2e failed: ${SUMMARY}"
+            exit "$CODE"
+          fi
 
       - name: Package macOS DMG & ZIP (${{ matrix.arch }})
         env:

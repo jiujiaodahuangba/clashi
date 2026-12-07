@@ -112,8 +112,7 @@ proxies:
     ws-opts:
       path: /ws
       headers:
-        Host:
-          - us.example.com
+        Host: us.example.com
   - name: "🇸🇬 新加坡 HY2"
     type: hysteria2
     server: 198.51.100.13
@@ -179,7 +178,6 @@ rules:
   - DOMAIN-SUFFIX,ads.example.com,🛑 广告拦截
   - DOMAIN-REGEX,^ad\\..*\\.example\\.org$,REJECT
   - DST-PORT,443,🚀 节点选择
-  - RULE-SET,apple_domain,DIRECT
   - GEOIP,US,🚀 节点选择,no-resolve
   - GEOIP,LAN,DIRECT,no-resolve
   - GEOIP,CN,DIRECT,no-resolve
@@ -218,8 +216,17 @@ test('真机实测：Mihomo 启动 -> 换端口后旧端口彻底释放 -> 无�
     assert.equal(await canConnectTcp(17897), false, '换端口后旧端口 17897 必须停止监听');
     assert.equal(await isPortBindable(17897), true, '旧端口 17897 必须可重新绑定');
 
-    // 3. 携带复杂真实机场订阅热切换到 sing-box（端口 17898）
-    await mihomo.start(profilePath, { ...baseSettings, coreType: 'singbox', mixedPort: 17898 }, false);
+    // 3. 携带复杂真实机场订阅热切换到 sing-box（端口 17898），额外加入 RULE-SET 验证降级兼容
+    const singboxOnlyProfile = path.join(tempUserData, 'complex-airport-with-ruleset.yaml');
+    fs.writeFileSync(
+      singboxOnlyProfile,
+      COMPLEX_AIRPORT_SUBSCRIPTION.replace(
+        '  - GEOIP,US,🚀 节点选择,no-resolve',
+        '  - RULE-SET,apple_domain,DIRECT\n  - GEOIP,US,🚀 节点选择,no-resolve'
+      ),
+      'utf-8'
+    );
+    await mihomo.start(singboxOnlyProfile, { ...baseSettings, coreType: 'singbox', mixedPort: 17898 }, false);
     assert.equal(mihomo.getRunningCoreType(), 'singbox');
     assert.equal(await canConnectTcp(17898), true, 'sing-box 应正常监听 17898');
 
