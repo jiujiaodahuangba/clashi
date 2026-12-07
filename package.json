@@ -1,0 +1,43 @@
+{
+  "name": "clashi-mac",
+  "productName": "Clashi",
+  "version": "1.5.12",
+  "description": "简洁、稳定的 macOS 双内核代理客户端（内置 Mihomo 与 sing-box）",
+  "main": "dist-electron/main/index.js",
+  "author": "Clashi",
+  "license": "MIT",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "download:core": "node scripts/download-core.mjs",
+    "dev:renderer": "vite",
+    "build:electron": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
+    "test": "npm run generate:icons && npm run build:electron && node --test tests/mac-platform.test.cjs",
+    "build": "npm run generate:icons && npm run build:electron && npm run build:renderer",
+    "start": "npm run build && electron .",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:mac:arm64": "npm run build && electron-builder --mac --arm64",
+    "dist:mac:x64": "npm run build && electron-builder --mac --x64",
+    "dist:mac:dir": "npm run build && electron-builder --mac --dir"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0",
+    "lucide-react": "^0.468.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  }
+}

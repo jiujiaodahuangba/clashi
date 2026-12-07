@@ -1,0 +1,46 @@
+appId: com.clashi.mac
+productName: Clashi
+copyright: Copyright © 2026 Clashi
+afterPack: scripts/after-pack.cjs
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - build/icon.png
+  - build/icon.icns
+  - build/tray-iconTemplate.png
+  - build/tray-iconTemplate@2x.png
+  - build/tray-active.png
+  - build/tray-active@2x.png
+  - package.json
+extraResources:
+  - from: resources/core
+    to: core
+    filter:
+      - "**/*"
+      - "!**/cache.db"
+      - "!**/*.exe"
+mac:
+  category: public.app-category.developer-tools
+  icon: build/icon.icns
+  artifactName: ${productName}-${version}-mac-${arch}.${ext}
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+    - target: zip
+dmg:
+  title: ${productName} ${version}
+  contents:
+    - x: 140
+      y: 190
+      type: file
+    - x: 400
+      y: 190
+      type: link
+      path: /Applications
+  window:
+    width: 540
+    height: 380

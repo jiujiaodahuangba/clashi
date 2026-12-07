@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-electron/
+release/
+build/*.png
+build/*.icns
+resources/core/mihomo
+resources/core/sing-box
+resources/core/.core-arch
+*.log
+.DS_Store

@@ -1,0 +1,10 @@
+{
+  "mihomo": {
+    "repo": "MetaCubeX/mihomo",
+    "tag": "v1.19.34"
+  },
+  "sing-box": {
+    "repo": "SagerNet/sing-box",
+    "tag": "v1.14.7"
+  }
+}
