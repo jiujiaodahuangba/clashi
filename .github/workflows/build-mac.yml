@@ -53,6 +53,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/download-core.mjs --arch=${{ matrix.arch }} --force
 
+      - name: Run macOS real dual-core integration tests (arm64 native)
+        if: matrix.arch == 'arm64'
+        run: npm run test:mac-e2e
+
       - name: Package macOS DMG & ZIP (${{ matrix.arch }})
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}

@@ -956,6 +956,7 @@ app.whenReady().then(async () => {
   app.on('activate', showMainWindow);
 
   store.load();
+  await mihomo.cleanupOrphanedCoreProcesses().catch(() => {});
   const externalProxy = await recoverSystemProxy().catch((error) => {
     lastError = `恢复 macOS 系统代理失败：${errorMessage(error)}`;
     return true;

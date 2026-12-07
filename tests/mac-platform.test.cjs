@@ -180,6 +180,122 @@ test('singbox-converter 在 macOS TUN 模式下不写入非法 interface_name �
   }
 });
 
+test('singbox-converter 兼容真实复杂机场订阅（fallback/load-balance/REJECT拦截组/include-all/RULE-SET降级）', () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clashi-sb-airport-'));
+  try {
+    const profilePath = path.join(workDir, 'airport.yaml');
+    const outPath = path.join(workDir, 'runtime-singbox.json');
+
+    fs.writeFileSync(
+      profilePath,
+      [
+        'proxies:',
+        '  - name: "HK-01"',
+        '    type: ss',
+        '    server: 198.51.100.1',
+        '    port: 443',
+        '    cipher: aes-256-gcm',
+        '    password: secret',
+        '  - name: "US-VLESS"',
+        '    type: vless',
+        '    server: 198.51.100.2',
+        '    port: 443',
+        '    uuid: 11111111-2222-3333-4444-555555555555',
+        '    tls: true',
+        '    flow: xtls-rprx-vision-udp443',
+        '  - name: "Old-SSR"',
+        '    type: ssr',
+        '    server: 198.51.100.3',
+        '    port: 8388',
+        '    cipher: aes-256-cfb',
+        '    password: pass',
+        'proxy-groups:',
+        '  - name: "Proxy"',
+        '    type: select',
+        '    proxies: ["Auto", "Fallback", "Balance", "HK-Group", "Old-SSR", "DIRECT"]',
+        '  - name: "Auto"',
+        '    type: url-test',
+        '    proxies: ["HK-01", "US-VLESS"]',
+        '  - name: "Fallback"',
+        '    type: fallback',
+        '    proxies: ["HK-01", "US-VLESS"]',
+        '  - name: "Balance"',
+        '    type: load-balance',
+        '    proxies: ["HK-01", "US-VLESS"]',
+        '  - name: "HK-Group"',
+        '    type: select',
+        '    include-all: true',
+        '    filter: "(?i)HK"',
+        '  - name: "AdBlock"',
+        '    type: select',
+        '    proxies: ["REJECT"]',
+        'rules:',
+        '  - DOMAIN-SUFFIX,ads.test,AdBlock',
+        '  - DST-PORT,443,Proxy',
+        '  - RULE-SET,custom_remote,DIRECT',
+        '  - GEOIP,US,Proxy,no-resolve',
+        '  - MATCH,Proxy',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    const res = buildSingboxConfig({
+      profileFilePath: profilePath,
+      settings: {
+        coreType: 'singbox',
+        mixedPort: 7897,
+        controllerPort: 9097,
+        allowLan: false,
+        mode: 'rule',
+        autoLaunch: false,
+        minimizeToTray: true,
+        theme: 'system',
+        customCorePath: '',
+        customSingboxPath: '',
+        delayTestUrl: 'http://www.gstatic.com/generate_204',
+        preferredGroup: '',
+        systemProxy: true,
+        tunEnabled: false,
+        aiOptimize: true,
+        aiNode: '',
+        autoConnect: true,
+        autoFailover: true,
+        favoriteNodes: [],
+        groupOrder: [],
+        nodeSortMode: 'default',
+        customRules: [],
+        autoUpdateHours: 24,
+      },
+      controllerPort: 9097,
+      secret: 'test-secret',
+      enableTun: false,
+      cacheDir: workDir,
+      outPath,
+    });
+
+    assert.equal(res.convertedCount, 2, '应转换 HK-01 与 US-VLESS 两个有效节点');
+    assert.ok(res.warnings.length >= 2, '应记录跳过节点/规则与 fallback 适配提示');
+
+    const cfg = JSON.parse(fs.readFileSync(outPath, 'utf-8'));
+    const vless = cfg.outbounds.find((o) => o.tag === 'US-VLESS');
+    assert.equal(vless.flow, 'xtls-rprx-vision', '应自动去除 -udp443 后缀');
+
+    const hkGroup = cfg.outbounds.find((o) => o.tag === 'HK-Group');
+    assert.deepEqual(hkGroup.outbounds, ['HK-01'], 'include-all + filter 应精准展开 HK 节点');
+
+    const fallbackGroup = cfg.outbounds.find((o) => o.tag === 'Fallback');
+    assert.equal(fallbackGroup.type, 'urltest', 'fallback 组应转换为 urltest');
+
+    const adRule = cfg.route.rules.find((r) => Array.isArray(r.domain_suffix) && r.domain_suffix.includes('ads.test'));
+    assert.equal(adRule.action, 'reject', '指向纯 REJECT 拦截组的规则应映射为 action: reject');
+
+    const portRule = cfg.route.rules.find((r) => Array.isArray(r.port) && r.port.includes(443));
+    assert.equal(portRule.outbound, 'Proxy', 'DST-PORT 规则应被原生转换');
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test('computeHostsFingerprint 忽略注释与多余空白', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clashi-hosts-'));
   try {

@@ -45,6 +45,8 @@ export function escapeAppleScriptString(value: string): string {
  * 生成安装在 `/Library/Application Support/Clashi/tun-ctl.sh` 的 root 受控脚本。
  * 该脚本属主为 root:wheel (0755)，普通用户只读不可篡改，仅允许启动固定路径内核和停止对应内核进程。
  */
+export const TUN_CTL_VERSION = 2;
+
 export function buildTunControlScript(): string {
   return `#!/bin/sh
 set -eu
@@ -53,11 +55,77 @@ ROOT_DIR="${PRIVILEGED_ROOT_DIR}"
 PID_FILE="$ROOT_DIR/active-core.pid"
 CMD="\${1:-}"
 
+kill_matching_pid() {
+  TARGET_PID="$1"
+  SIG="$2"
+  case "$TARGET_PID" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  PROC_CMD="$(/bin/ps -ww -p "$TARGET_PID" -o command= 2>/dev/null || true)"
+  case "$PROC_CMD" in
+    *"$ROOT_DIR/mihomo"*|*"$ROOT_DIR/sing-box"*)
+      /bin/kill "-$SIG" "$TARGET_PID" 2>/dev/null || true
+      ;;
+  esac
+}
+
+stop_all_managed() {
+  EXTRA_PID="\${1:-}"
+  SIG="\${2:-TERM}"
+  PIDS=""
+  if [ -f "$PID_FILE" ]; then
+    SAVED_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+    PIDS="$PIDS $SAVED_PID"
+  fi
+  if [ -n "$EXTRA_PID" ]; then
+    PIDS="$PIDS $EXTRA_PID"
+  fi
+  FOUND_PIDS="$(/usr/bin/pgrep -f "$ROOT_DIR/(mihomo|sing-box)" 2>/dev/null || true)"
+  PIDS="$PIDS $FOUND_PIDS"
+
+  for P in $PIDS; do
+    kill_matching_pid "$P" "$SIG"
+  done
+
+  # 等待最多 1.5s 让进程完全退出并释放端口；若仍存活则升级为 KILL
+  I=0
+  while [ "$I" -lt 15 ]; do
+    ALIVE=""
+    for P in $PIDS; do
+      case "$P" in
+        ''|*[!0-9]*) continue ;;
+      esac
+      if /bin/kill -0 "$P" 2>/dev/null; then
+        PROC_CMD="$(/bin/ps -ww -p "$P" -o command= 2>/dev/null || true)"
+        case "$PROC_CMD" in
+          *"$ROOT_DIR/mihomo"*|*"$ROOT_DIR/sing-box"*)
+            ALIVE="1"
+            break
+            ;;
+        esac
+      fi
+    done
+    [ -z "$ALIVE" ] && break
+    /bin/sleep 0.1
+    I=$((I + 1))
+  done
+
+  if [ -n "$ALIVE" ]; then
+    for P in $PIDS; do
+      kill_matching_pid "$P" "KILL"
+    done
+    /bin/sleep 0.1
+  fi
+  rm -f "$PID_FILE" 2>/dev/null || true
+}
+
 case "$CMD" in
   run)
     CORE="\${2:-}"
     HOME_DIR="\${3:-}"
     CONFIG_PATH="\${4:-}"
+    # 启动新内核前先清理任何残留的旧托管内核，杜绝旧端口未释放
+    stop_all_managed "" "TERM"
     printf '%s' "$$" > "$PID_FILE"
     chmod 644 "$PID_FILE" 2>/dev/null || true
     case "$CORE" in
@@ -87,29 +155,7 @@ case "$CMD" in
         exit 2
         ;;
     esac
-    TARGET_PIDS=""
-    if [ -f "$PID_FILE" ]; then
-      SAVED_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-      case "$SAVED_PID" in
-        ''|*[!0-9]*) ;;
-        *) TARGET_PIDS="$SAVED_PID" ;;
-      esac
-    fi
-    case "$PID" in
-      ''|*[!0-9]*) ;;
-      *) TARGET_PIDS="$TARGET_PIDS $PID" ;;
-    esac
-    for P in $TARGET_PIDS; do
-      PROC_CMD="$(/bin/ps -p "$P" -o command= 2>/dev/null || true)"
-      case "$PROC_CMD" in
-        *"$ROOT_DIR/mihomo"*|*"$ROOT_DIR/sing-box"*)
-          /bin/kill "-$SIGNAL" "$P" 2>/dev/null || true
-          ;;
-      esac
-    done
-    if [ "$SIGNAL" = "KILL" ]; then
-      rm -f "$PID_FILE" 2>/dev/null || true
-    fi
+    stop_all_managed "$PID" "$SIGNAL"
     exit 0
     ;;
   ping)
@@ -160,7 +206,12 @@ export async function checkTunAuthorized(
 
     const manifest = readManifest();
     const expectedHash = sha256File(sourceCorePath);
-    if (!manifest?.cores?.[coreType] || manifest.cores[coreType]?.sha256 !== expectedHash) {
+    if (
+      !manifest ||
+      manifest.version !== TUN_CTL_VERSION ||
+      !manifest.cores?.[coreType] ||
+      manifest.cores[coreType]?.sha256 !== expectedHash
+    ) {
       return false;
     }
 
@@ -214,7 +265,7 @@ export async function authorizeCoresForTun(
     fs.writeFileSync(ctlStage, buildTunControlScript(), { encoding: 'utf-8', mode: 0o755 });
 
     const manifest: PrivilegedManifest = {
-      version: 1,
+      version: TUN_CTL_VERSION,
       authorizedBy: username,
       authorizedAt: Date.now(),
       cores: {},
@@ -287,11 +338,12 @@ export async function revokeTunAuthorization(): Promise<void> {
  * 通过受控脚本安全终止由 root 运行的 TUN 内核进程。
  */
 export async function stopPrivilegedCoreProcess(
-  pid: number,
+  pid?: number,
   signal: 'TERM' | 'KILL' = 'TERM'
 ): Promise<void> {
-  if (process.platform !== 'darwin' || !Number.isInteger(pid) || pid <= 1) return;
-  await execFileAsync('/usr/bin/sudo', ['-n', TUN_CTL_PATH, 'stop', String(pid), signal], {
-    timeout: 4_000,
+  if (process.platform !== 'darwin') return;
+  const pidArg = pid && Number.isInteger(pid) && pid > 1 ? String(pid) : '';
+  await execFileAsync('/usr/bin/sudo', ['-n', TUN_CTL_PATH, 'stop', pidArg, signal], {
+    timeout: 6_000,
   });
 }

@@ -459,6 +459,9 @@ export const App: React.FC = () => {
       const res = await window.clashi.updateSettings(patch);
       if (!res.ok || !res.data) throw new Error(res.error || '保存设置失败');
       setSettings(res.data);
+      if (patch.mixedPort !== undefined) {
+        notify('success', `代理端口已切换为 ${res.data.mixedPort}，旧端口已停止`);
+      }
       return res.data;
     } catch (error) {
       notify('error', error instanceof Error ? error.message : '保存设置失败');

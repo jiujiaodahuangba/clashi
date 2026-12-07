@@ -251,6 +251,22 @@ export async function enableSystemProxy(port: number): Promise<void> {
     throw lastErr instanceof Error ? lastErr : new Error('设置 macOS 系统代理失败');
   }
 
+  // 若旧 journal 记录了当前已不在活跃列表中的次要服务（如刚拔掉的扩展坞网卡），尝试清理其旧端口残留
+  if (previous) {
+    const activeSet = new Set(services);
+    for (const [oldService, origSnapshot] of Object.entries(previous.services)) {
+      if (activeSet.has(oldService)) continue;
+      try {
+        const cur = await readServiceProxy(oldService);
+        if (isServiceOwned(cur, previous.port, previous.previousPort)) {
+          await restoreServiceProxy(oldService, origSnapshot);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   writeFileAtomically(
     journalPath(),
     JSON.stringify({ services: snapshots, port, installed: true }, null, 2)

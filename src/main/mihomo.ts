@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { app } from 'electron';
 import yaml from 'js-yaml';
-import { removeFileIfPresent } from './atomic-file';
+import { removeFileIfPresent, writeFileAtomically } from './atomic-file';
 import { store } from './store';
 import { AI_DELAY_TEST_URL, AI_GROUP_NAME, AI_OPTIMIZE_DOMAINS } from './ai-rules';
 import { buildSingboxConfig, normalizeRulePattern } from './singbox-converter';
@@ -59,6 +59,15 @@ async function isPortFree(port: number, host = '127.0.0.1'): Promise<boolean> {
   });
 }
 
+async function waitForPortFree(port: number, host = '127.0.0.1', timeoutMs = 2500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await isPortFree(port, host)) return true;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return isPortFree(port, host);
+}
+
 async function findAvailablePort(preferred: number, excluded: number, reusable?: number): Promise<number> {
   for (let offset = 0; offset < 30; offset++) {
     const candidate = preferred + offset;
@@ -104,6 +113,7 @@ export class CoreEngineManager {
   private secret = crypto.randomBytes(12).toString('hex');
   private activeControllerPort = 9097;
   private activeMixedPort: number | null = null;
+  private activeListenHost = '127.0.0.1';
   private trafficReq: http.ClientRequest | null = null;
   private trafficReconnectTimer: NodeJS.Timeout | null = null;
   private totalUp = 0;
@@ -170,6 +180,112 @@ export class CoreEngineManager {
 
   getLogs(): LogEntry[] {
     return [...this.logs];
+  }
+
+  private getPidFilePath(): string {
+    return path.join(store.userDataDir, 'active-core.pid.json');
+  }
+
+  private writePidFile(info: { pid: number; coreType: CoreType; mixedPort: number; privileged: boolean }): void {
+    try {
+      writeFileAtomically(this.getPidFilePath(), JSON.stringify(info));
+    } catch {
+      // ignore
+    }
+  }
+
+  private clearPidFile(): void {
+    removeFileIfPresent(this.getPidFilePath());
+  }
+
+  /**
+   * 清理上次异常退出遗留或残留的 Clashi 自家内核进程（严格校验命令行包含 Clashi 配置文件路径，
+   * 绝不误杀用户其他代理程序），确保换端口或重启后旧端口彻底释放。
+   */
+  async cleanupOrphanedCoreProcesses(excludePid?: number): Promise<void> {
+    if (process.platform !== 'darwin') return;
+
+    const candidatePids = new Set<number>();
+    let hadPrivilegedRecord = false;
+    try {
+      if (fs.existsSync(this.getPidFilePath())) {
+        const saved = JSON.parse(fs.readFileSync(this.getPidFilePath(), 'utf-8')) as {
+          pid?: number;
+          privileged?: boolean;
+        };
+        if (saved?.pid && Number.isInteger(saved.pid) && saved.pid !== excludePid) {
+          candidatePids.add(saved.pid);
+        }
+        if (saved?.privileged) hadPrivilegedRecord = true;
+      }
+    } catch {
+      // ignore
+    }
+
+    const markers = [store.runtimeConfigPath, store.singboxConfigPath].filter(Boolean);
+    const privilegedCandidates = new Set<number>();
+    try {
+      const { stdout } = await execFileAsync('/bin/ps', ['-ww', '-ax', '-o', 'pid=,command='], {
+        timeout: 4_000,
+      });
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const match = /^\s*(\d+)\s+(.+)$/.exec(rawLine);
+        if (!match) continue;
+        const pid = Number(match[1]);
+        const cmd = match[2];
+        if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid || pid === excludePid) continue;
+        const isOurConfig = markers.some((m) => cmd.includes(m));
+        const isCoreBin = /\b(mihomo|sing-box)\b/.test(cmd);
+        if (!isOurConfig || !isCoreBin) continue;
+        if (cmd.includes('/Library/Application Support/Clashi/')) {
+          privilegedCandidates.add(pid);
+        } else {
+          candidatePids.add(pid);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    if (hadPrivilegedRecord || privilegedCandidates.size > 0) {
+      await stopPrivilegedCoreProcess(undefined, 'TERM').catch(() => {});
+    }
+
+    for (const pid of candidatePids) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        continue;
+      }
+    }
+
+    if (candidatePids.size > 0) {
+      const deadline = Date.now() + 1500;
+      while (Date.now() < deadline) {
+        let anyAlive = false;
+        for (const pid of candidatePids) {
+          try {
+            process.kill(pid, 0);
+            anyAlive = true;
+          } catch {
+            // already exited
+          }
+        }
+        if (!anyAlive) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      for (const pid of candidatePids) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!excludePid) {
+      this.clearPidFile();
+    }
   }
 
   private getCoreSearchDirs(): string[] {
@@ -395,6 +511,7 @@ export class CoreEngineManager {
     delete parsed['socks-port'];
     delete parsed['redir-port'];
     delete parsed['tproxy-port'];
+    delete parsed['listeners'];
 
     parsed['mixed-port'] = settings.mixedPort;
     parsed['allow-lan'] = settings.allowLan;
@@ -602,6 +719,9 @@ export class CoreEngineManager {
           cacheDir: store.mihomoHomeDir, outPath: candidatePath,
         });
         this.pushLog('info', `已转换 ${converted.convertedCount} 个 sing-box 节点`);
+        for (const warn of converted.warnings) {
+          this.pushLog('warning', warn);
+        }
       } else {
         this.buildMihomoYaml(profileFilePath, controllerPort, enableTun, settings, candidatePath);
       }
@@ -646,6 +766,7 @@ export class CoreEngineManager {
     const { coreType, mixedPort } = settings;
     this.activeControllerPort = prepared.controllerPort;
     this.activeMixedPort = mixedPort;
+    this.activeListenHost = settings.allowLan ? '0.0.0.0' : '127.0.0.1';
     this.totalUp = 0;
     this.totalDown = 0;
     this.delayCache.clear();
@@ -677,6 +798,14 @@ export class CoreEngineManager {
           stdio: ['ignore', 'pipe', 'pipe'],
         });
     this.proc = child;
+    if (child.pid) {
+      this.writePidFile({
+        pid: child.pid,
+        coreType,
+        mixedPort,
+        privileged: usePrivilegedHelper,
+      });
+    }
     let ready = false;
     let spawnError: Error | undefined;
     child.on('error', (error) => { spawnError = error; });
@@ -767,11 +896,17 @@ export class CoreEngineManager {
     this.cachedActiveNode = null;
     const child = this.proc;
     const wasPrivileged = this.runningPrivileged;
+    const previousPort = this.activeMixedPort;
+    const previousHost = this.activeListenHost;
     if (!child || !this.isRunning()) {
       this.proc = null;
       this.tunActive = false;
       this.runningPrivileged = false;
       this.activeMixedPort = null;
+      await this.cleanupOrphanedCoreProcesses();
+      if (previousPort) {
+        await waitForPortFree(previousPort, previousHost, 2000);
+      }
       return;
     }
 
@@ -782,7 +917,7 @@ export class CoreEngineManager {
           child.removeListener('exit', done);
           clearTimeout(force);
           reject(new Error('停止代理内核超时'));
-        }, 3500);
+        }, 5000);
         const done = () => {
           clearTimeout(force);
           clearTimeout(deadline);
@@ -805,6 +940,14 @@ export class CoreEngineManager {
       this.stoppingIntentionally = false;
       this.startTrafficStream();
       throw error;
+    }
+    this.clearPidFile();
+    await this.cleanupOrphanedCoreProcesses();
+    if (previousPort) {
+      const released = await waitForPortFree(previousPort, previousHost, 2500);
+      if (!released) {
+        this.pushLog('warning', `旧端口 ${previousPort} 释放耗时较长，请检查是否有其他程序占用`);
+      }
     }
     this.consecutiveAiHealthFailures = 0;
     this.pushLog('info', '代理内核已停止');
